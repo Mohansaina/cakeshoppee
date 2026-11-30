@@ -341,15 +341,15 @@ export default function LocationPickerModal({
           (err2) => {
             setIsLocatingUser(false);
             if (err2.code === 1) {
-              setGpsError('Location permission denied. Please drag the pin on map or paste a link.');
+              setGpsError('Location permission denied. Please drag the pin on map or paste a Google Maps link.');
             } else {
-              setGpsError('GPS signal weak indoors. Please drag the pin on map or paste a link.');
+              setGpsError('GPS signal weak indoors. Please drag the pin on map or paste a Google Maps link.');
             }
           },
-          { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 }
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 120000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 

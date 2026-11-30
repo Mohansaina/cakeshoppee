@@ -53,7 +53,7 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
   return Math.round((R * c) * 10) / 10;
 }
 
-// Standard Open Location Code (Google Plus Code generator) matching Google Maps 100%
+// Standard Open Location Code (Google Plus Code generator)
 function getGooglePlusCode(latitude, longitude) {
   const CODE_ALPHABET = '23456789CFGHJMPQRVWX';
   let lat = Math.min(90, Math.max(-90, latitude));
@@ -81,12 +81,12 @@ function getGooglePlusCode(latitude, longitude) {
   return code.slice(4) + gridChar;
 }
 
-// Universal live reverse geocoding engine (Zero hardcoded towns - Works for any GPS location)
+// Universal live reverse geocoding engine (Zero hardcoded town bias - Works worldwide)
 async function resolveCoordinatesLive(lat, lng) {
   // 1. Try Photon Komoot (Fast, POI & landmark rich worldwide)
   try {
     const controller = new AbortController();
-    const tId = setTimeout(() => controller.abort(), 4000);
+    const tId = setTimeout(() => controller.abort(), 3500);
     const pRes = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}`, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0 CakeShoppee/2.0' }
@@ -96,11 +96,10 @@ async function resolveCoordinatesLive(lat, lng) {
       const pData = await pRes.json();
       if (pData && pData.features && pData.features.length > 0) {
         const p = pData.features[0].properties;
-        const name = p.name || '';
+        const name = p.name && !/^\d+$/.test(p.name) ? p.name : '';
         const street = p.street || '';
-        const locality = p.locality || '';
-        const district = p.district && p.district !== locality ? p.district : '';
-        const city = p.city || p.town || district || '';
+        const locality = p.locality || p.district || p.suburb || '';
+        const city = p.city || p.town || p.county || '';
         const state = p.state || '';
         const postcode = p.postcode || '';
 
@@ -111,8 +110,8 @@ async function resolveCoordinatesLive(lat, lng) {
           return {
             name,
             street,
-            area: locality || district || city || name,
-            city: city || district,
+            area: locality || city || name,
+            city: city || locality,
             state,
             postcode,
             formatted,
@@ -122,13 +121,13 @@ async function resolveCoordinatesLive(lat, lng) {
       }
     }
   } catch (err) {
-    // Continue to next provider
+    // Continue
   }
 
   // 2. Try OpenStreetMap Nominatim
   try {
     const controller = new AbortController();
-    const tId = setTimeout(() => controller.abort(), 4000);
+    const tId = setTimeout(() => controller.abort(), 3500);
     const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`, {
       signal: controller.signal,
       headers: {
@@ -141,23 +140,62 @@ async function resolveCoordinatesLive(lat, lng) {
       const nData = await nomRes.json();
       if (nData && nData.address) {
         const a = nData.address;
-        const road = a.road && !/^(SH|MDR|NH|State Highway)/i.test(a.road) ? a.road : '';
-        const suburb = a.suburb || a.neighbourhood || a.quarter || '';
+        const rawRoad = a.road || a.pedestrian || a.street || '';
+        const road = rawRoad && !/^(SH|MDR|NH|State Highway)/i.test(rawRoad) ? rawRoad : '';
+        const suburb = a.suburb || a.neighbourhood || a.quarter || a.residential || '';
         const town = a.city || a.town || a.village || a.county || '';
         const state = a.state || '';
         const postcode = a.postcode || '';
-        const parts = [nData.name !== town ? nData.name : '', road, suburb, town, state].filter(Boolean);
+        const name = nData.name && nData.name !== town && nData.name !== road ? nData.name : '';
+
+        const parts = [name, road, suburb, town, state].filter(Boolean);
         const unique = [...new Set(parts)];
         if (unique.length > 0) {
           const formatted = unique.join(', ') + (postcode ? ` - ${postcode}` : '');
           return {
-            name: nData.name || '',
+            name,
             street: road,
             area: suburb || town,
             city: town,
             state,
             postcode,
             formatted,
+            words: unique.join(', ')
+          };
+        }
+      }
+    }
+  } catch (err) {
+    // Continue
+  }
+
+  // 3. Try BigDataCloud Client Reverse Geocode
+  try {
+    const controller = new AbortController();
+    const tId = setTimeout(() => controller.abort(), 3000);
+    const bdcRes = await fetch(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`,
+      { signal: controller.signal }
+    );
+    clearTimeout(tId);
+    if (bdcRes.ok) {
+      const bData = await bdcRes.json();
+      if (bData) {
+        const locality = bData.locality || '';
+        const city = bData.city || locality;
+        const state = bData.principalSubdivision || '';
+        const postcode = bData.postcode || '';
+        const parts = [locality, city, state].filter(Boolean);
+        const unique = [...new Set(parts)];
+        if (unique.length > 0) {
+          return {
+            name: '',
+            street: '',
+            area: locality || city,
+            city,
+            state,
+            postcode,
+            formatted: unique.join(', ') + (postcode ? ` - ${postcode}` : ''),
             words: unique.join(', ')
           };
         }
@@ -178,7 +216,9 @@ export async function GET(request) {
     const query = searchParams.get('q');
     const rawUrl = searchParams.get('url') || searchParams.get('link');
 
-    // Scenario 0: Parse & extract location from a Google Maps link (e.g. maps.app.goo.gl, goo.gl/maps, google.com/maps)
+    // =========================================================================
+    // Scenario 0: Parse & extract location from a Google Maps link
+    // =========================================================================
     if (rawUrl && rawUrl.trim().length > 5) {
       let targetUrl = rawUrl.trim();
       if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
@@ -187,6 +227,7 @@ export async function GET(request) {
 
       // Follow redirects to unpack shortened Google Maps URLs
       let resolvedUrl = targetUrl;
+      let responseHtml = '';
       try {
         const headRes = await fetch(targetUrl, {
           method: 'GET',
@@ -197,6 +238,7 @@ export async function GET(request) {
           }
         });
         resolvedUrl = headRes.url || targetUrl;
+        responseHtml = await headRes.text();
       } catch (err) {
         console.warn('Redirect resolution fallback:', err);
       }
@@ -206,15 +248,24 @@ export async function GET(request) {
       let parsedLng = null;
       let placeName = '';
 
-      // Check /place/<placeName>/@<lat>,<lng>
-      const placeMatch = decoded.match(/\/place\/([^/@]+)\/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-      if (placeMatch) {
-        placeName = placeMatch[1].replace(/\+/g, ' ').trim();
-        parsedLat = parseFloat(placeMatch[2]);
-        parsedLng = parseFloat(placeMatch[3]);
+      // Pattern 1: Protobuf coordinate format common in Google Maps URLs: !3d<lat>!4d<lng>
+      const protoMatch = decoded.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+      if (protoMatch) {
+        parsedLat = parseFloat(protoMatch[1]);
+        parsedLng = parseFloat(protoMatch[2]);
       }
 
-      // Check /search/<query>/@<lat>,<lng>
+      // Pattern 2: /place/<placeName>/@<lat>,<lng>
+      if (parsedLat === null) {
+        const placeMatch = decoded.match(/\/place\/([^/@]+)\/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+        if (placeMatch) {
+          placeName = placeMatch[1].replace(/\+/g, ' ').trim();
+          parsedLat = parseFloat(placeMatch[2]);
+          parsedLng = parseFloat(placeMatch[3]);
+        }
+      }
+
+      // Pattern 3: /search/<query>/@<lat>,<lng>
       if (parsedLat === null) {
         const searchMatch = decoded.match(/\/search\/([^/@]+)\/@(-?\d+\.\d+),(-?\d+\.\d+)/);
         if (searchMatch) {
@@ -224,7 +275,7 @@ export async function GET(request) {
         }
       }
 
-      // Check ?q=lat,lng or ?q=name
+      // Pattern 4: ?q=lat,lng or ?q=name
       if (parsedLat === null) {
         const qMatch = decoded.match(/[?&]q=([^&]+)/);
         if (qMatch) {
@@ -239,7 +290,7 @@ export async function GET(request) {
         }
       }
 
-      // Check /@lat,lng
+      // Pattern 5: /@lat,lng
       if (parsedLat === null) {
         const atMatch = decoded.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
         if (atMatch) {
@@ -248,7 +299,7 @@ export async function GET(request) {
         }
       }
 
-      // Check ll=lat,lng
+      // Pattern 6: ll=lat,lng
       if (parsedLat === null) {
         const llMatch = decoded.match(/[?&]ll=(-?\d+\.\d+),(-?\d+\.\d+)/);
         if (llMatch) {
@@ -257,51 +308,83 @@ export async function GET(request) {
         }
       }
 
+      // Pattern 7: Fallback to HTML meta tags (og:title, og:image or og:url with coords)
+      if (parsedLat === null && responseHtml) {
+        const htmlProto = responseHtml.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+        if (htmlProto) {
+          parsedLat = parseFloat(htmlProto[1]);
+          parsedLng = parseFloat(htmlProto[2]);
+        }
+        if (parsedLat === null) {
+          const htmlAt = responseHtml.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+          if (htmlAt) {
+            parsedLat = parseFloat(htmlAt[1]);
+            parsedLng = parseFloat(htmlAt[2]);
+          }
+        }
+        if (!placeName) {
+          const ogTitleMatch = responseHtml.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i) ||
+                               responseHtml.match(/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:title["']/i);
+          if (ogTitleMatch && ogTitleMatch[1] && !ogTitleMatch[1].toLowerCase().includes('google maps')) {
+            placeName = ogTitleMatch[1].trim();
+          }
+        }
+      }
+
       if (parsedLat !== null && parsedLng !== null && !isNaN(parsedLat) && !isNaN(parsedLng)) {
         const dist = calculateDistance(BAKERY_LOCATION.lat, BAKERY_LOCATION.lng, parsedLat, parsedLng);
         const plusCode = getGooglePlusCode(parsedLat, parsedLng);
         const isNearShop = dist <= 15;
-        
-        let closestLandmark = NARSIPATNAM_LANDMARKS[0];
-        let minD = 99999;
-        for (const lm of NARSIPATNAM_LANDMARKS) {
-          const d = calculateDistance(parsedLat, parsedLng, lm.lat, lm.lng);
-          if (d < minD) {
-            minD = d;
-            closestLandmark = lm;
-          }
-        }
 
-        // Try live reverse geocode engine if placeName was not in the URL path
-        let finalPlaceText = placeName && !placeName.startsWith('Location (') ? placeName : '';
-        let resolvedStreet = isNearShop ? closestLandmark.street : '';
-        let resolvedArea = isNearShop ? closestLandmark.area : '';
-        let resolvedCity = isNearShop ? 'Narsipatnam' : '';
-        let resolvedPincode = isNearShop ? "531116" : "";
+        // Perform live reverse geocoding on the parsed coordinates
+        const live = await resolveCoordinatesLive(parsedLat, parsedLng);
+
+        let finalPlaceText = placeName || '';
+        let resolvedStreet = '';
+        let resolvedArea = '';
+        let resolvedCity = '';
+        let resolvedPincode = '';
         let formattedAddress = '';
 
-        if (!finalPlaceText) {
-          const live = await resolveCoordinatesLive(parsedLat, parsedLng);
-          if (live && live.words) {
-            finalPlaceText = live.words;
-            formattedAddress = live.formatted || live.words;
-            if (live.street) resolvedStreet = live.street;
-            if (live.area) resolvedArea = live.area;
-            if (live.city) resolvedCity = live.city;
-            if (live.postcode) resolvedPincode = live.postcode;
+        if (live) {
+          resolvedStreet = live.street || '';
+          resolvedArea = live.area || '';
+          resolvedCity = live.city || '';
+          resolvedPincode = live.postcode || '';
+          if (!finalPlaceText) {
+            finalPlaceText = live.words || live.formatted;
+          }
+          formattedAddress = live.formatted || finalPlaceText;
+        }
+
+        // If very close to Narsipatnam bakery (< 15km) and area was generic, check closest local landmark
+        if (isNearShop) {
+          let closestLandmark = NARSIPATNAM_LANDMARKS[0];
+          let minD = 99999;
+          for (const lm of NARSIPATNAM_LANDMARKS) {
+            const d = calculateDistance(parsedLat, parsedLng, lm.lat, lm.lng);
+            if (d < minD) {
+              minD = d;
+              closestLandmark = lm;
+            }
+          }
+          if (!resolvedArea && minD <= 2) {
+            resolvedArea = closestLandmark.area;
+          }
+          if (!resolvedStreet && minD <= 1.5) {
+            resolvedStreet = closestLandmark.street;
+          }
+          if (!resolvedCity) {
+            resolvedCity = 'Narsipatnam';
+          }
+          if (!resolvedPincode) {
+            resolvedPincode = '531116';
           }
         }
 
-        if (!finalPlaceText) {
-          if (isNearShop) {
-            finalPlaceText = `${closestLandmark.street}, ${closestLandmark.area}, Narsipatnam`;
-            formattedAddress = `${finalPlaceText} - 531116`;
-          } else {
-            finalPlaceText = `Coordinates (${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)})`;
-            formattedAddress = finalPlaceText;
-          }
-        } else if (!formattedAddress) {
-          formattedAddress = finalPlaceText + (resolvedPincode ? ` - ${resolvedPincode}` : '');
+        if (!formattedAddress) {
+          formattedAddress = [finalPlaceText, resolvedStreet, resolvedArea, resolvedCity].filter(Boolean).join(', ') || `Location (${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)})`;
+          if (resolvedPincode) formattedAddress += ` - ${resolvedPincode}`;
         }
 
         const mapsLink = `https://maps.google.com/?q=${parsedLat},${parsedLng}`;
@@ -311,14 +394,14 @@ export async function GET(request) {
           fromGoogleMapsLink: true,
           provider: 'google_maps_link',
           address: formattedAddress,
-          wordsAddress: finalPlaceText,
+          wordsAddress: finalPlaceText || formattedAddress,
           placeName: finalPlaceText,
-          plusCode: `${plusCode} ${resolvedCity || 'Andhra Pradesh'}`,
+          plusCode: `${plusCode} ${resolvedCity || 'India'}`,
           plusCodeLocal: plusCode,
           area: resolvedArea || resolvedCity || 'Doorstep Location',
           city: resolvedCity,
           street: resolvedStreet,
-          landmark: isNearShop ? closestLandmark.landmark : '',
+          landmark: isNearShop ? 'Narsipatnam' : '',
           pincode: resolvedPincode,
           lat: parsedLat,
           lng: parsedLng,
@@ -332,14 +415,16 @@ export async function GET(request) {
 
       return NextResponse.json({
         success: false,
-        error: 'Could not extract coordinates from the provided Google Maps link. Please verify the link format.'
+        error: 'Could not extract GPS coordinates from that Google Maps link. Please tap "Choose on Map" to set your pin directly.'
       }, { status: 400 });
     }
 
     const lat = parseFloat(latParam);
     const lng = parseFloat(lngParam);
 
+    // =========================================================================
     // Scenario A: Landmark or colony search query
+    // =========================================================================
     if (query && query.trim().length > 1) {
       const q = query.toLowerCase().trim();
       const matched = NARSIPATNAM_LANDMARKS.filter(item => 
@@ -367,21 +452,13 @@ export async function GET(request) {
       return NextResponse.json({ success: true, results });
     }
 
+    // =========================================================================
     // Scenario B: Reverse geocode coordinates
+    // =========================================================================
     if (!isNaN(lat) && !isNaN(lng)) {
       const distance = calculateDistance(BAKERY_LOCATION.lat, BAKERY_LOCATION.lng, lat, lng);
       const plusCodeLocal = getGooglePlusCode(lat, lng);
-      
-      // Find closest landmark in our comprehensive Narsipatnam grid
-      let closestLandmark = NARSIPATNAM_LANDMARKS[0];
-      let minDistance = 99999;
-      for (const lm of NARSIPATNAM_LANDMARKS) {
-        const d = calculateDistance(lat, lng, lm.lat, lm.lng);
-        if (d < minDistance) {
-          minDistance = d;
-          closestLandmark = lm;
-        }
-      }
+      const isNearShop = distance <= 15;
 
       // Check for available external Geocoding API keys
       const GOOGLE_API_KEY = process.env.GOOGLE_MAPS_API_KEY || process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
@@ -409,14 +486,14 @@ export async function GET(request) {
               const premise = getComp(['premise', 'subpremise']);
               const route = getComp(['route']);
               const sublocality = getComp(['sublocality_level_1', 'sublocality', 'neighborhood']);
-              const locality = getComp(['locality']) || 'Narsipatnam';
-              const district = getComp(['administrative_area_level_2']) || 'Anakapalli';
+              const locality = getComp(['locality']);
+              const district = getComp(['administrative_area_level_2']);
               const state = getComp(['administrative_area_level_1']) || 'Andhra Pradesh';
-              const postalCode = getComp(['postal_code']) || '531116';
+              const postalCode = getComp(['postal_code']);
 
               const buildingPart = [premise, streetNumber].filter(Boolean).join(', ');
-              const areaPart = sublocality || closestLandmark.area;
-              const streetPart = route || closestLandmark.street;
+              const areaPart = sublocality || locality || district;
+              const streetPart = route;
 
               const cleanWords = [buildingPart, streetPart, areaPart, locality].filter(Boolean).join(', ');
               const cleanAddress = best.formatted_address || `${cleanWords} - ${postalCode}`;
@@ -426,19 +503,20 @@ export async function GET(request) {
                 provider: 'google_maps',
                 address: cleanAddress,
                 wordsAddress: cleanWords,
-                plusCode: `${plusCodeLocal} ${locality}, ${state}`,
+                plusCode: `${plusCodeLocal} ${locality || state}`,
                 plusCodeLocal: plusCodeLocal,
                 area: areaPart,
                 village: locality,
-                mandal: locality,
+                mandal: locality || district,
                 street: streetPart,
-                landmark: closestLandmark.landmark,
-                pincode: postalCode,
+                city: locality || district,
+                landmark: '',
+                pincode: postalCode || (isNearShop ? '531116' : ''),
                 lat: lat,
                 lng: lng,
                 distanceKm: distance,
-                estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : "45-60 mins",
-                isWithinDeliveryRange: distance <= 15,
+                estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : distance <= 15 ? "45-60 mins" : "Outside local range",
+                isWithinDeliveryRange: isNearShop,
                 mapsUrl: `https://maps.google.com/?q=${lat},${lng}`
               });
             }
@@ -458,30 +536,31 @@ export async function GET(request) {
             const lData = await lRes.json();
             if (lData && lData.address) {
               const la = lData.address;
-              const lArea = la.neighbourhood || la.suburb || la.village || closestLandmark.area;
-              const lStreet = la.road || closestLandmark.street;
-              const lTown = la.town || la.city || 'Narsipatnam';
-              const lPostcode = la.postcode || '531116';
-              const words = `${lStreet ? lStreet + ', ' : ''}${lArea}, ${lTown}`;
+              const lArea = la.neighbourhood || la.suburb || la.village || '';
+              const lStreet = la.road || '';
+              const lTown = la.town || la.city || '';
+              const lPostcode = la.postcode || '';
+              const words = [lStreet, lArea, lTown].filter(Boolean).join(', ');
 
               return NextResponse.json({
                 success: true,
                 provider: 'locationiq',
                 address: lData.display_name || `${words} - ${lPostcode}`,
                 wordsAddress: words,
-                plusCode: `${plusCodeLocal} ${lTown}, Andhra Pradesh`,
+                plusCode: `${plusCodeLocal} ${lTown || 'India'}`,
                 plusCodeLocal: plusCodeLocal,
-                area: lArea,
+                area: lArea || lTown,
                 village: lTown,
                 mandal: lTown,
                 street: lStreet,
-                landmark: closestLandmark.landmark,
+                city: lTown,
+                landmark: '',
                 pincode: lPostcode,
                 lat: lat,
                 lng: lng,
                 distanceKm: distance,
-                estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : "30-40 mins",
-                isWithinDeliveryRange: distance <= 15,
+                estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : distance <= 15 ? "45-60 mins" : "Outside local range",
+                isWithinDeliveryRange: isNearShop,
                 mapsUrl: `https://maps.google.com/?q=${lat},${lng}`
               });
             }
@@ -491,186 +570,112 @@ export async function GET(request) {
         }
       }
 
-      // 3. PROVIDER 3: Live Reverse Geocode Engine (Photon POIs + Nominatim + Grid)
+      // 3. PROVIDER 3: Live Universal Geocoding Engine (Photon Komoot + OpenStreetMap + BigDataCloud)
       const liveEngine = await resolveCoordinatesLive(lat, lng);
       if (liveEngine && liveEngine.words) {
-        const isNearShop = distance <= 15;
-        const liveArea = liveEngine.area || (isNearShop ? closestLandmark.area : (liveEngine.city || 'Doorstep Area'));
-        const liveStreet = liveEngine.street || (isNearShop ? closestLandmark.street : '');
-        const liveCity = liveEngine.city || (isNearShop ? 'Narsipatnam' : '');
-        const livePincode = liveEngine.postcode || (isNearShop ? '531116' : '');
-        const liveAddress = liveEngine.formatted || (liveEngine.words + (livePincode ? ` - ${livePincode}` : ''));
+        let liveArea = liveEngine.area || '';
+        let liveStreet = liveEngine.street || '';
+        let liveCity = liveEngine.city || '';
+        let livePincode = liveEngine.postcode || '';
+
+        // If coordinates are in Narsipatnam local area (< 15km), check if there is an exact known landmark
+        if (isNearShop) {
+          let closestLandmark = NARSIPATNAM_LANDMARKS[0];
+          let minD = 99999;
+          for (const lm of NARSIPATNAM_LANDMARKS) {
+            const d = calculateDistance(lat, lng, lm.lat, lm.lng);
+            if (d < minD) {
+              minD = d;
+              closestLandmark = lm;
+            }
+          }
+          if (!liveArea && minD <= 2) {
+            liveArea = closestLandmark.area;
+          }
+          if (!liveStreet && minD <= 1.5) {
+            liveStreet = closestLandmark.street;
+          }
+          if (!liveCity) {
+            liveCity = 'Narsipatnam';
+          }
+          if (!livePincode) {
+            livePincode = '531116';
+          }
+        }
+
+        const liveAddress = liveEngine.formatted || ([liveStreet, liveArea, liveCity, liveEngine.state].filter(Boolean).join(', ') + (livePincode ? ` - ${livePincode}` : ''));
 
         return NextResponse.json({
           success: true,
-          provider: 'photon_osm_live',
+          provider: 'live_universal_engine',
           address: liveAddress,
           wordsAddress: liveEngine.words,
           plusCode: `${plusCodeLocal} ${liveCity || liveEngine.state || 'India'}`,
           plusCodeLocal: plusCodeLocal,
-          area: liveArea,
+          area: liveArea || liveCity || 'Doorstep Location',
           village: liveCity,
           city: liveCity,
           mandal: liveCity,
           street: liveStreet,
-          landmark: liveEngine.name || (isNearShop ? closestLandmark.landmark : ''),
+          landmark: liveEngine.name || '',
           pincode: livePincode,
           lat: lat,
           lng: lng,
           distanceKm: distance,
           estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : distance <= 15 ? "45-60 mins" : "Outside local range",
-          isWithinDeliveryRange: distance <= 15,
+          isWithinDeliveryRange: isNearShop,
           mapsUrl: `https://maps.google.com/?q=${lat},${lng}`
         });
       }
 
-      let detectedStreet = '';
-      let detectedNeighbourhood = '';
-      let detectedVillage = '';
-      let detectedMandal = '';
-      let detectedDistrict = 'Anakapalli';
-      let detectedState = 'Andhra Pradesh';
-      let detectedPincode = '531116';
+      // 4. Fallback if network services are unreachable
+      let fallbackArea = 'Doorstep Location';
+      let fallbackCity = '';
+      let fallbackPincode = '';
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
-
-        const osmRes = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-          {
-            headers: {
-              'User-Agent': 'CakeShoppeeBakery/2.0 (order@cakeshoppee.com; Narsipatnam)',
-              'Accept-Language': 'en'
-            },
-            signal: controller.signal
-          }
-        );
-        clearTimeout(timeoutId);
-
-        if (osmRes.ok) {
-          const d = await osmRes.json();
-          if (d && d.address) {
-            const a = d.address;
-            const rawRoad = a.road || a.pedestrian || a.path || '';
-            if (rawRoad && !/^(SH|MDR|NH|State Highway|Major District Road)/i.test(rawRoad)) {
-              detectedStreet = rawRoad;
-            }
-            detectedNeighbourhood = a.neighbourhood || a.suburb || a.hamlet || a.quarter || '';
-            detectedVillage = a.village || a.town || a.city || '';
-            detectedMandal = a.county || '';
-            if (a.state) detectedState = a.state;
-            if (a.postcode) detectedPincode = a.postcode;
+      if (isNearShop) {
+        let closestLandmark = NARSIPATNAM_LANDMARKS[0];
+        let minD = 99999;
+        for (const lm of NARSIPATNAM_LANDMARKS) {
+          const d = calculateDistance(lat, lng, lm.lat, lm.lng);
+          if (d < minD) {
+            minD = d;
+            closestLandmark = lm;
           }
         }
-      } catch (e) {
-        // Fallback silently if Nominatim network times out
+        fallbackArea = closestLandmark.area;
+        fallbackCity = 'Narsipatnam';
+        fallbackPincode = '531116';
       }
 
-      // Try BigDataCloud if neighbourhood is still empty
-      if (!detectedNeighbourhood && !detectedStreet) {
-        try {
-          const controller2 = new AbortController();
-          const timeoutId2 = setTimeout(() => controller2.abort(), 3000);
-
-          const bdcRes = await fetch(
-            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`,
-            { signal: controller2.signal }
-          );
-          clearTimeout(timeoutId2);
-
-          if (bdcRes.ok) {
-            const bdc = await bdcRes.json();
-            if (bdc.locality && bdc.locality !== 'Andhra Pradesh') {
-              detectedNeighbourhood = bdc.locality;
-            }
-            if (bdc.principalSubdivision) detectedState = bdc.principalSubdivision;
-            if (bdc.postcode) detectedPincode = bdc.postcode;
-          }
-        } catch (e2) {
-          // Fallback silently
-        }
-      }
-
-      // Filter out generic administrative, town, mandal, or highway names
-      const GENERIC_EXCLUSIONS = [
-        'narsipatnam urban', 'narsipatnam mandal', 'narsipatnam',
-        'andhra pradesh', 'india', 'anakapalli', 'anakapalli district',
-        'unknown', 'null', 'undefined'
-      ];
-      const isBadName = (str) => {
-        if (!str) return true;
-        const s = String(str).toLowerCase().trim();
-        return GENERIC_EXCLUSIONS.includes(s) || s.startsWith('sh') || s.startsWith('mdr') || s.startsWith('state highway');
-      };
-
-      let resolvedArea = '';
-      let resolvedStreet = (!isBadName(detectedStreet)) ? detectedStreet : '';
-      let resolvedLandmark = '';
-      let wordsAddress = '';
-      let finalAddress = '';
-      let plusCodeFull = '';
-
-      // Check if coordinates fall within the Narsipatnam delivery cluster (<= 25 km)
-      if (distance <= 25) {
-        const specificOsmArea = [detectedNeighbourhood, detectedVillage].find(n => !isBadName(n));
-        
-        resolvedArea = closestLandmark.area;
-        if (specificOsmArea && specificOsmArea.toLowerCase() !== 'narsipatnam') {
-          const aliasMatch = NARSIPATNAM_LANDMARKS.find(l => 
-            l.aliases.some(al => specificOsmArea.toLowerCase().includes(al))
-          );
-          if (aliasMatch) {
-            resolvedArea = aliasMatch.area;
-          }
-        }
-
-        if (!resolvedStreet && closestLandmark.street) {
-          resolvedStreet = closestLandmark.street;
-        }
-        resolvedLandmark = closestLandmark.landmark;
-
-        const streetPart = (resolvedStreet && resolvedStreet !== resolvedArea) ? `${resolvedStreet}, ` : '';
-        wordsAddress = `${streetPart}${resolvedArea}, Narsipatnam`;
-        finalAddress = `${streetPart}${resolvedArea}, Narsipatnam - 531116`;
-        plusCodeFull = `${plusCodeLocal} Narsipatnam, Andhra Pradesh`;
-      } else {
-        const placeCandidate = [
-          detectedVillage,
-          detectedNeighbourhood,
-          detectedMandal ? detectedMandal.replace(' Mandal', '') : '',
-          closestLandmark.area
-        ].find(n => !isBadName(n)) || closestLandmark.area;
-
-        resolvedArea = placeCandidate;
-        wordsAddress = `${placeCandidate}, ${detectedState}`;
-        finalAddress = `${placeCandidate}, ${detectedState}${detectedPincode ? ` - ${detectedPincode}` : ''}`;
-        plusCodeFull = `${plusCodeLocal} ${placeCandidate}, ${detectedState}`;
-      }
+      const fallbackAddress = isNearShop 
+        ? `${fallbackArea}, Narsipatnam - 531116` 
+        : `GPS Spot (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
 
       return NextResponse.json({
         success: true,
-        provider: 'osm_bdc_fallback',
-        address: finalAddress,
-        wordsAddress: wordsAddress,
-        plusCode: plusCodeFull,
+        provider: 'fallback_coordinates',
+        address: fallbackAddress,
+        wordsAddress: fallbackAddress,
+        plusCode: `${plusCodeLocal} ${fallbackCity || 'India'}`,
         plusCodeLocal: plusCodeLocal,
-        area: resolvedArea,
-        village: detectedVillage || resolvedArea,
-        mandal: "Narsipatnam",
-        street: resolvedStreet,
-        landmark: resolvedLandmark,
-        pincode: detectedPincode || "531116",
+        area: fallbackArea,
+        village: fallbackCity,
+        city: fallbackCity,
+        mandal: fallbackCity,
+        street: '',
+        landmark: '',
+        pincode: fallbackPincode,
         lat: lat,
         lng: lng,
         distanceKm: distance,
-        estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : "45-60 mins",
-        isWithinDeliveryRange: distance <= 15,
+        estimatedTime: distance <= 1.5 ? "15-20 mins" : distance <= 3.5 ? "20-30 mins" : distance <= 8 ? "30-40 mins" : distance <= 15 ? "45-60 mins" : "Outside local range",
+        isWithinDeliveryRange: isNearShop,
         mapsUrl: `https://maps.google.com/?q=${lat},${lng}`
       });
     }
 
-    return NextResponse.json({ success: false, error: 'Provide lat & lng or search query q' }, { status: 400 });
+    return NextResponse.json({ success: false, error: 'Provide lat & lng or url or query q' }, { status: 400 });
   } catch (error) {
     console.error('Geocode route error:', error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });

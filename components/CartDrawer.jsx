@@ -153,8 +153,8 @@ export default function CartDrawer() {
   const [customerPhone, setCustomerPhone] = useState('');
   const [altPhone, setAltPhone] = useState('');
   
-  // Structured Address fields for accurate delivery in Narsipatnam
-  const [selectedArea, setSelectedArea] = useState('Abes Centre (Main Road)');
+  // Structured Address fields for accurate delivery
+  const [selectedArea, setSelectedArea] = useState('');
   const [houseNumber, setHouseNumber] = useState('');
   const [streetName, setStreetName] = useState('');
   const [landmark, setLandmark] = useState('');
@@ -310,8 +310,8 @@ export default function CartDrawer() {
       if (validationError) setValidationError('');
     };
 
-    // Fallback if browser GPS fails, is denied, or blocked on non-SSL network
-    const handleGpsFallback = async (reason) => {
+    // Fallback if browser GPS fails, is denied, or blocked
+    const handleGpsFallback = (reason) => {
       console.warn('GPS fallback triggered:', reason);
       setIsDetectingGps(false);
       setGpsError(reason ? `⚠️ ${reason} Please tap "Choose on Map" to set your doorstep pin, or paste a Google Maps link.` : '');
@@ -319,19 +319,19 @@ export default function CartDrawer() {
     };
 
     if (!navigator.geolocation) {
-      handleGpsFallback('Device does not support GPS.');
+      handleGpsFallback('Your browser or device does not support GPS.');
       return;
     }
 
     let hasResolved = false;
 
-    // Generous safety timer (25s) so mobile users have ample time to tap 'Allow' on Android/iOS
+    // Safety timer (20s) so mobile users have ample time to tap 'Allow'
     const safetyTimer = setTimeout(() => {
       if (!hasResolved) {
         hasResolved = true;
         handleGpsFallback('GPS took too long to respond.');
       }
-    }, 25000);
+    }, 20000);
 
     const onPosSuccess = async (pos) => {
       if (hasResolved) return;
@@ -342,7 +342,7 @@ export default function CartDrawer() {
 
     const onPosError = (err) => {
       console.log('Tier 1 GPS error, attempting relaxed Tier 2:', err.message);
-      // Tier 2: Accept network/WiFi/cell tower fix up to 10 minutes old (instant indoor fix)
+      // Tier 2: Accept network/WiFi/cellular fix
       navigator.geolocation.getCurrentPosition(
         onPosSuccess,
         (err2) => {
@@ -355,16 +355,16 @@ export default function CartDrawer() {
             handleGpsFallback('GPS signal unavailable indoors.');
           }
         },
-        { enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 }
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
       );
     };
 
-    // Tier 1: Try GPS with 2-minute cache allowance (instant if recent app fix exists)
+    // Tier 1: High accuracy GPS with maximumAge: 0
     try {
       navigator.geolocation.getCurrentPosition(
         onPosSuccess,
         onPosError,
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 120000 }
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
     } catch (e) {
       onPosError(e);
@@ -416,9 +416,9 @@ export default function CartDrawer() {
     setValidationError('');
     saveProfileToLocalStorage();
 
-    const finalHouseNumber = houseNumber && houseNumber.trim() ? houseNumber.trim() : (gpsLocation ? 'Deliver to GPS Doorstep Pin' : 'Near Main Road');
-    const finalStreet = streetName && streetName.trim() ? streetName.trim() : selectedArea;
-    const finalLandmark = landmark && landmark.trim() ? landmark.trim() : (gpsLocation ? 'Live GPS Pin Attached' : 'Narsipatnam');
+    const finalHouseNumber = houseNumber && houseNumber.trim() ? houseNumber.trim() : (gpsLocation ? 'Deliver to GPS Doorstep Pin' : 'Doorstep Location');
+    const finalStreet = streetName && streetName.trim() ? streetName.trim() : (selectedArea || '');
+    const finalLandmark = landmark && landmark.trim() ? landmark.trim() : (gpsLocation ? 'Live GPS Pin Attached' : '');
 
     // Construct beautiful formatted WhatsApp message
     let text = `🛍️ *NEW ORDER - CAKE SHOPPEE NARSIPATNAM*\n`;
@@ -1198,7 +1198,8 @@ export default function CartDrawer() {
                           background: '#ffffff'
                         }}
                       >
-                        {!NARSIPATNAM_AREAS.includes(selectedArea) && (
+                        <option value="">-- Select Locality / Colony --</option>
+                        {selectedArea && !NARSIPATNAM_AREAS.includes(selectedArea) && (
                           <option value={selectedArea}>📍 {selectedArea} (Detected Locality)</option>
                         )}
                         {NARSIPATNAM_AREAS.map((area) => (
@@ -1279,7 +1280,7 @@ export default function CartDrawer() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', background: '#f1f5f9', borderRadius: '6px' }}>
                       <span style={{ fontSize: '0.74rem', color: '#64748b' }}>Town / Postal Code:</span>
                       <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155' }}>
-                        {pincode && pincode !== '531116' ? `${selectedArea}, AP - ${pincode}` : 'Narsipatnam, AP - 531116'}
+                        {pincode ? (selectedArea ? `${selectedArea} - ${pincode}` : `PIN Code: ${pincode}`) : (selectedArea || 'Narsipatnam, AP - 531116')}
                       </span>
                     </div>
 
